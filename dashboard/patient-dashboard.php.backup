@@ -1,0 +1,2691 @@
+<?php
+// Include the configuration file
+require_once '../config.php';
+
+// Ensure session is started
+if (session_status() === PHP_SESSION_NONE) {
+    // Ensure secure cookie parameters 
+    $cookieParams = session_get_cookie_params();
+    session_set_cookie_params(
+        $cookieParams['lifetime'],
+        '/',
+        $_SERVER['HTTP_HOST'],
+        isset($_SERVER['HTTPS']),
+        true
+    );
+    session_start();
+    
+    // Don't regenerate ID if already initialized to avoid losing session
+    if (!isset($_SESSION['initialized'])) {
+        session_regenerate_id(false);
+        $_SESSION['initialized'] = true;
+    }
+}
+
+// Log dashboard access for debugging
+error_log("Patient dashboard access attempt - Session ID: " . session_id() . ", User ID: " . ($_SESSION['user_id'] ?? 'not set') . ", Role: " . ($_SESSION['role'] ?? 'not set'));
+
+// Check if user is logged in and has patient role
+if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'patient') {
+    // Log unauthorized access attempt
+    error_log("Unauthorized patient dashboard access - Session ID: " . session_id() . ", User ID: " . ($_SESSION['user_id'] ?? 'not set') . ", Role: " . ($_SESSION['role'] ?? 'not set'));
+    
+    // Redirect to login page if not logged in or not a patient
+    header("Location: ../login.php");
+    exit();
+}
+
+// Get patient info
+$patient_id = $_SESSION['user_id'];
+$patient_username = $_SESSION['username'];
+
+// Get patient data from database
+$patient_data = null;
+$conn = null;
+
+if (isset($db)) {
+    $conn = $db->getConnection();
+} else if (isset($conn)) {
+    // Use existing connection
+} else {
+    // Create a new connection if needed
+    require_once '../config/database.php';
+    $db = new Database();
+    $conn = $db->getConnection();
+}
+
+if ($conn) {
+    $stmt = $conn->prepare("SELECT p.* FROM patients p JOIN users u ON p.user_id = u.id WHERE u.id = ?");
+    $stmt->bind_param('i', $patient_id);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    
+    if ($result && $result->num_rows > 0) {
+        $patient_data = $result->fetch_assoc();
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Patient Dashboard - RHU Health System</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@mdi/font@7.2.96/css/materialdesignicons.min.css">
+    <style>
+        body {
+            padding-top: 20px;
+            background-color: #f8f9fa;
+        }
+        .sidebar {
+            min-height: calc(100vh - 40px);
+            background-color: #4caf50;
+            padding: 20px 0;
+            color: white;
+        }
+        .sidebar .nav-link {
+            color: rgba(255, 255, 255, 0.8);
+            margin: 8px 0;
+            padding: 10px 20px;
+            border-radius: 5px;
+            transition: all 0.3s;
+        }
+        .sidebar .nav-link:hover, .sidebar .nav-link.active {
+            background-color: rgba(255, 255, 255, 0.1);
+            color: white;
+        }
+        .sidebar .nav-link i {
+            margin-right: 10px;
+        }
+        .main-content {
+            padding: 20px;
+        }
+        .card {
+            margin-bottom: 20px;
+            box-shadow: 0 0.125rem 0.25rem rgba(0, 0, 0, 0.075);
+        }
+        .profile-section .form-control:disabled {
+            background-color: #f8f9fa;
+            opacity: 1;
+        }
+        .status-badge {
+            padding: 5px 10px;
+            border-radius: 5px;
+            font-weight: 500;
+        }
+        .appointment-card {
+            transition: transform 0.3s;
+        }
+        .appointment-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+        }
+        #alerts-container {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 9999;
+            width: 350px;
+        }
+        .modal-profile-image {
+            width: 80px; 
+            height: 80px;
+            object-fit: cover;
+            border-radius: 50%;
+        }
+        .btn-book-now {
+            transition: all 0.3s;
+        }
+        .btn-book-now:hover {
+            transform: scale(1.05);
+            box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+        }
+    </style>
+</head>
+<body>
+    <div class="container-fluid">
+        <div class="row">
+            <!-- Sidebar -->
+            <div class="col-md-3 col-lg-2 sidebar">
+                <div class="text-center mb-4">
+                    <h3>RHU Patient</h3>
+                    <p><?php echo htmlspecialchars($_SESSION['username']); ?></p>
+                </div>
+                <ul class="nav flex-column">
+                    <li class="nav-item">
+                        <a class="nav-link active" href="#dashboard-section" id="dashboard-nav">
+                            <i class="mdi mdi-view-dashboard"></i> Dashboard
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#appointments-section" id="appointments-nav">
+                            <i class="mdi mdi-calendar"></i> Appointments
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#book-appointment-section" id="book-appointment-nav">
+                            <i class="mdi mdi-calendar-plus"></i> Book Appointment
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#medical-records-section" id="medical-records-nav">
+                            <i class="mdi mdi-file-document"></i> Medical Records
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#profile-section" id="profile-nav">
+                            <i class="mdi mdi-account"></i> Profile
+                        </a>
+                    </li>
+                    <li class="nav-item mt-5">
+                        <a class="nav-link" href="../logout.php">
+                            <i class="mdi mdi-logout"></i> Logout
+                        </a>
+                    </li>
+                </ul>
+            </div>
+            
+            <!-- Main Content -->
+            <div class="col-md-9 col-lg-10 main-content">
+                <!-- Alerts container -->
+                <div id="alerts-container"></div>
+                
+                <!-- Dashboard Section -->
+                <div id="dashboard-section">
+                    <div class="row mb-4">
+                        <div class="col">
+                            <h2>Patient Dashboard</h2>
+                            <p>Welcome to the RHU Health System patient dashboard, <?php echo htmlspecialchars($_SESSION['username']); ?>.</p>
+                        </div>
+                    </div>
+                    
+                    <!-- Dashboard Stats -->
+                    <div class="row">
+                        <div class="col-md-6 col-lg-4 mb-4">
+                            <div class="card bg-primary text-white">
+                                <div class="card-body">
+                                    <h5 class="card-title">Upcoming Appointments</h5>
+                                    <p class="card-text display-4" id="upcoming-appointments-count">0</p>
+                                    <p class="mb-0">
+                                        <a href="#appointments-section" class="text-white text-decoration-none">
+                                            <i class="mdi mdi-arrow-right-circle"></i> View Details
+                                        </a>
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-md-6 col-lg-4 mb-4">
+                            <div class="card bg-success text-white">
+                                <div class="card-body">
+                                    <h5 class="card-title">Medical Records</h5>
+                                    <p class="card-text display-4" id="medical-records-count">0</p>
+                                    <p class="mb-0">
+                                        <a href="#medical-records-section" class="text-white text-decoration-none">
+                                            <i class="mdi mdi-arrow-right-circle"></i> View Details
+                                        </a>
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-md-6 col-lg-4 mb-4">
+                            <div class="card bg-info text-white">
+                                <div class="card-body">
+                                    <h5 class="card-title">Completed Visits</h5>
+                                    <p class="card-text display-4" id="completed-visits-count">0</p>
+                                    <p class="mb-0">
+                                        <a href="#appointments-section" class="text-white text-decoration-none">
+                                            <i class="mdi mdi-arrow-right-circle"></i> View History
+                                        </a>
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Next Appointment Alert -->
+                    <div id="next-appointment-alert" class="d-none">
+                        <div class="alert alert-primary">
+                            <div class="d-flex">
+                                <div class="me-3">
+                                    <i class="mdi mdi-calendar-clock" style="font-size: 2rem;"></i>
+                                </div>
+                                <div>
+                                    <h5 class="alert-heading">Your Next Appointment</h5>
+                                    <p id="next-appointment-info">Loading next appointment information...</p>
+                                    <hr>
+                                    <div class="d-flex">
+                                        <button class="btn btn-sm btn-outline-primary me-2" id="view-appointment-btn">
+                                            <i class="mdi mdi-eye"></i> View Details
+                                        </button>
+                                        <button class="btn btn-sm btn-outline-danger" id="cancel-appointment-btn">
+                                            <i class="mdi mdi-calendar-remove"></i> Cancel
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Queue Status Alert -->
+                    <div id="queue-status-alert" class="d-none">
+                        <div class="alert alert-info">
+                            <div class="d-flex">
+                                <div class="me-3">
+                                    <i class="mdi mdi-account-multiple" style="font-size: 2rem;"></i>
+                                </div>
+                                <div class="flex-grow-1">
+                                    <h5 class="alert-heading">Appointment Queue Status</h5>
+                                    <div id="queue-status-info">
+                                        <div class="row">
+                                            <div class="col-md-4">
+                                                <div class="card bg-light mb-2">
+                                                    <div class="card-body p-2 text-center">
+                                                        <h6 class="mb-1">Your Queue Number</h6>
+                                                        <span id="your-queue-number" class="display-4">-</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div class="col-md-4">
+                                                <div class="card bg-light mb-2">
+                                                    <div class="card-body p-2 text-center">
+                                                        <h6 class="mb-1">Current Patient</h6>
+                                                        <span id="current-queue-number" class="display-4">-</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div class="col-md-4">
+                                                <div class="card bg-light mb-2">
+                                                    <div class="card-body p-2 text-center">
+                                                        <h6 class="mb-1">Estimated Wait</h6>
+                                                        <span id="estimated-wait-time" class="display-4">-</span>
+                                                        <small class="d-block text-muted">minutes</small>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        
+                                        <!-- Current session progress -->
+                                        <div id="current-session-section" class="mt-2 d-none">
+                                            <p class="mb-1">Current session in progress:</p>
+                                            <div class="progress mb-2" style="height: 15px;">
+                                                <div id="session-progress" class="progress-bar progress-bar-striped progress-bar-animated bg-success" role="progressbar" style="width: 0%"></div>
+                                            </div>
+                                            <div class="d-flex justify-content-between">
+                                                <small>0 min</small>
+                                                <small>Time elapsed: <span id="session-time-elapsed">0</span> min</small>
+                                                <small>30 min</small>
+                                            </div>
+                                        </div>
+                                        
+                                        <!-- Daily Queue Limit Information -->
+                                        <div class="card bg-light mt-3">
+                                            <div class="card-body p-2">
+                                                <h6 class="mb-1 text-center">Daily Queue Status</h6>
+                                                <div class="d-flex justify-content-between align-items-center">
+                                                    <span>Available slots:</span>
+                                                    <span id="remaining-slots" class="badge bg-primary">-</span>
+                                                </div>
+                                                <div class="progress mt-2" style="height: 10px;">
+                                                    <div id="queue-capacity-progress" class="progress-bar" role="progressbar" style="width: 0%"></div>
+                                                </div>
+                                                <small class="d-block text-muted text-center mt-1">Each doctor can see a maximum of 50 patients per day</small>
+                                            </div>
+                                        </div>
+                                        
+                                        <!-- Your waiting timer section -->
+                                        <div id="your-waiting-section" class="mt-3 d-none">
+                                            <div class="card border-primary">
+                                                <div class="card-body">
+                                                    <h6 class="card-title text-center">Your Waiting Time</h6>
+                                                    <div class="text-center">
+                                                        <span id="waiting-time-display" class="display-6">00:00:00</span>
+                                                    </div>
+                                                    <div class="progress mt-2" style="height: 10px;">
+                                                        <div id="waiting-progress" class="progress-bar bg-info progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%"></div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div class="mt-2 text-end">
+                                        <button class="btn btn-sm btn-outline-primary me-2" id="assign-queue-btn">
+                                            <i class="mdi mdi-numeric"></i> Assign Queue Number
+                                        </button>
+                                        <button class="btn btn-sm btn-outline-info" id="refresh-queue-btn">
+                                            <i class="mdi mdi-refresh"></i> Refresh Status
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Book Appointment Card -->
+                    <div class="card mb-4">
+                        <div class="card-header">
+                            <h5>Book an Appointment</h5>
+                        </div>
+                        <div class="card-body">
+                            <div class="row align-items-center">
+                                <div class="col-md-8">
+                                    <p>Need to see a doctor? Book your appointment with our healthcare professionals. Select a doctor, date, and time that works for you.</p>
+                                </div>
+                                <div class="col-md-4 text-center">
+                                    <a href="#book-appointment-section" class="btn btn-success btn-lg btn-book-now" id="dashboard-book-now">
+                                        <i class="mdi mdi-calendar-plus"></i> Book Now
+                                    </a>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Walk-in Registration Banner -->
+                    <div class="card mb-4 border-info">
+                        <div class="card-header bg-info text-white">
+                            <h5><i class="mdi mdi-account-plus"></i> Need urgent medical attention?</h5>
+                        </div>
+                        <div class="card-body">
+                            <div class="row align-items-center">
+                                <div class="col-md-8">
+                                    <h5>Join Today's Queue as a Walk-in Patient</h5>
+                                    <p>Our new walk-in feature allows you to join today's queue without a scheduled appointment. Simply register as a walk-in patient and you'll be assigned the next available queue number.</p>
+                                    <p><strong>First-come, first-served:</strong> Walk-in patients are integrated into the queue based on registration time.</p>
+                                </div>
+                                <div class="col-md-4 text-center">
+                                    <a href="#book-appointment-section" class="btn btn-info btn-lg" id="walkin-register-now">
+                                        <i class="mdi mdi-account-plus"></i> Register as Walk-in
+                                    </a>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Recent Appointments -->
+                    <div class="card">
+                        <div class="card-header d-flex justify-content-between align-items-center">
+                            <h5>Recent Appointments</h5>
+                            <a href="#appointments-section" class="btn btn-sm btn-outline-primary">
+                                <i class="mdi mdi-calendar"></i> View All
+                            </a>
+                        </div>
+                        <div class="card-body">
+                            <div class="table-responsive">
+                            <form id="profile-form">
+                                <div class="row mb-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label">Full Name</label>
+                                        <input type="text" class="form-control" id="profile-name" value="<?php echo htmlspecialchars($patient_data['full_name'] ?? ''); ?>" disabled>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label">Email</label>
+                                        <input type="email" class="form-control" id="profile-email" value="<?php echo htmlspecialchars($_SESSION['email'] ?? ''); ?>" disabled>
+                                    </div>
+                                </div>
+                                <div class="row mb-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label">Phone Number</label>
+                                        <input type="tel" class="form-control" id="profile-phone" value="<?php echo htmlspecialchars($patient_data['phone'] ?? ''); ?>" disabled>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label">Date of Birth</label>
+                                        <input type="date" class="form-control" id="profile-dob" value="<?php echo htmlspecialchars($patient_data['dob'] ?? ''); ?>" disabled>
+                                    </div>
+                                </div>
+                                <div class="row mb-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label">Gender</label>
+                                        <select class="form-select" id="profile-gender" disabled>
+                                            <option value="male" <?php echo (isset($patient_data['gender']) && $patient_data['gender'] === 'male') ? 'selected' : ''; ?>>Male</option>
+                                            <option value="female" <?php echo (isset($patient_data['gender']) && $patient_data['gender'] === 'female') ? 'selected' : ''; ?>>Female</option>
+                                            <option value="other" <?php echo (isset($patient_data['gender']) && $patient_data['gender'] === 'other') ? 'selected' : ''; ?>>Other</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label">Address</label>
+                                        <textarea class="form-control" id="profile-address" rows="1" disabled><?php echo htmlspecialchars($patient_data['address'] ?? ''); ?></textarea>
+                                    </div>
+                                </div>
+                                <div class="row mb-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label">Emergency Contact</label>
+                                        <input type="text" class="form-control" id="profile-emergency-contact" value="<?php echo htmlspecialchars($patient_data['emergency_contact'] ?? ''); ?>" disabled>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label">Emergency Contact Phone</label>
+                                        <input type="tel" class="form-control" id="profile-emergency-phone" value="<?php echo htmlspecialchars($patient_data['emergency_phone'] ?? ''); ?>" disabled>
+                                    </div>
+                                </div>
+                                <div class="row mb-3">
+                                    <div class="col-12">
+                                        <label class="form-label">Medical History</label>
+                                        <textarea class="form-control" id="profile-medical-history" rows="3" disabled><?php echo htmlspecialchars($patient_data['medical_history'] ?? ''); ?></textarea>
+                                    </div>
+                                </div>
+                                <div class="d-flex mt-3" id="profile-buttons" style="display: none !important;">
+                                    <button type="button" class="btn btn-primary" id="save-profile-btn">
+                                        <i class="mdi mdi-content-save"></i> Save Changes
+                                    </button>
+                                    <button type="button" class="btn btn-secondary ms-2" id="cancel-edit-btn">
+                                        <i class="mdi mdi-cancel"></i> Cancel
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                    
+                    <!-- Change Password -->
+                    <div class="card">
+                        <div class="card-header">
+                            <h5>Change Password</h5>
+                        </div>
+                        <div class="card-body">
+                            <form id="password-form">
+                                <div class="row g-3">
+                                    <div class="col-md-4">
+                                        <label for="current-password" class="form-label">Current Password</label>
+                                        <input type="password" class="form-control" id="current-password" required>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label for="new-password" class="form-label">New Password</label>
+                                        <input type="password" class="form-control" id="new-password" required>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label for="confirm-password" class="form-label">Confirm New Password</label>
+                                        <input type="password" class="form-control" id="confirm-password" required>
+                                    </div>
+                                </div>
+                                <div class="mt-3">
+                                    <button type="submit" class="btn btn-primary" id="change-password-btn">
+                                        <i class="mdi mdi-lock-reset"></i> Change Password
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Appointment Detail Modal -->
+    <div class="modal fade" id="appointment-detail-modal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Appointment Details</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="text-center mb-3">
+                        <img src="../assets/images/doctor-placeholder.jpg" alt="Doctor" class="modal-profile-image" id="modal-doctor-image">
+                        <h5 class="mt-2" id="modal-doctor-name">Dr. John Doe</h5>
+                        <p class="text-muted" id="modal-doctor-specialization">Cardiologist</p>
+                    </div>
+                    <div class="row">
+                        <div class="col-6">
+                            <p><strong>Date:</strong> <span id="modal-appointment-date"></span></p>
+                        </div>
+                        <div class="col-6">
+                            <p><strong>Time:</strong> <span id="modal-appointment-time"></span></p>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="col-6">
+                            <p><strong>Status:</strong> <span id="modal-appointment-status"></span></p>
+                        </div>
+                        <div class="col-6">
+                            <p><strong>Purpose:</strong> <span id="modal-appointment-purpose"></span></p>
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <p><strong>Notes:</strong></p>
+                        <p id="modal-appointment-notes"></p>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                    <button type="button" class="btn btn-danger" id="modal-cancel-btn">Cancel Appointment</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script>
+    // Global variables
+    let currentAppointments = [];
+    let filteredAppointments = [];
+    let currentMedicalRecords = [];
+    let currentAppointmentId = null;
+    let allDoctors = [];
+    let queuePollingInterval = null;
+    let patientId = null;
+    
+    // Initialize dashboard
+    $(document).ready(function() {
+        console.log('Patient dashboard initializing...');
+        
+        // Initialize patient ID from PHP
+        window.patientId = <?php echo json_encode($patient_data['id'] ?? null); ?>;
+        console.log('Patient ID initialized as:', window.patientId);
+        
+        // Get patient ID
+        getPatientId().then(() => {
+            // Load initial data
+            fetchAppointments();
+            fetchDoctors();
+            fetchMedicalRecords();
+        });
+        
+        // Set up navigation
+        setupNavigation();
+        
+        // Set up event listeners
+        setupEventListeners();
+        
+        // Setup session checking
+        setupSessionCheck();
+    });
+    
+    // Setup periodic session check
+    function setupSessionCheck() {
+        // Check session validity every 5 minutes
+        setInterval(checkSession, 5 * 60 * 1000);
+    }
+    
+    // Check if session is still valid
+    function checkSession() {
+        $.ajax({
+            url: '../api/session_check.php',
+            type: 'GET',
+            dataType: 'json',
+            success: function(response) {
+                if (response.status !== 'success' || !response.is_logged_in) {
+                    // Session expired, show alert and redirect
+                    showAlert('Your session has expired. Please log in again.', 'warning');
+                    setTimeout(() => {
+                        window.location.href = '../login.php';
+                    }, 2000);
+                }
+            },
+            error: function() {
+                // On error, we don't necessarily want to redirect
+                console.warn('Failed to check session status');
+            }
+        });
+    }
+    
+    // Get patient ID from user ID
+    async function getPatientId() {
+        return new Promise((resolve, reject) => {
+            // For demo purposes, we'll use a fake API call
+            // In a real app, you should have an endpoint to get the patient ID
+            setTimeout(() => {
+                // We'll extract patient ID from the first appointment when they load
+                resolve();
+            }, 100);
+        });
+    }
+    
+    // Helper function to remove BOM and clean JSON text
+    function cleanJsonText(text) {
+        // Remove BOM if present
+        if (text.charCodeAt(0) === 0xFEFF) {
+            text = text.slice(1);
+        }
+        // Remove any non-printable characters
+        text = text.replace(/[\x00-\x1F\x7F-\x9F]/g, '');
+        return text.trim();
+    }
+    
+    // Navigation setup
+    function setupNavigation() {
+        // Handle sidebar navigation
+        $('.nav-link').click(function(e) {
+            e.preventDefault();
+            
+            // Get the target section
+            const targetId = $(this).attr('href');
+            
+            // If this is the logout link, handle it differently
+            if (targetId === '../logout.php') {
+                window.location.href = targetId;
+                return;
+            }
+            
+            // Update active class
+            $('.nav-link').removeClass('active');
+            $(this).addClass('active');
+            
+            // Hide all sections and show target
+            $('.main-content > div[id$="-section"]').addClass('d-none');
+            $(targetId).removeClass('d-none');
+            
+            // Save last active section to localStorage
+            localStorage.setItem('patientLastSection', targetId);
+        });
+        
+        // Handle dashboard book now button
+        $('#dashboard-book-now').click(function(e) {
+            e.preventDefault();
+            $('#book-appointment-nav').click();
+        });
+        
+        // Restore last active section if exists
+        const lastSection = localStorage.getItem('patientLastSection');
+        if (lastSection) {
+            $(`a[href="${lastSection}"]`).click();
+        }
+    }
+    
+    // Set up all event listeners
+    function setupEventListeners() {
+        // Appointment form submission
+        $('#appointment-form').submit(function(e) {
+            e.preventDefault();
+            bookAppointment();
+        });
+        
+        // Walk-in registration form submission
+        $('#walkin-form').submit(function(e) {
+            e.preventDefault();
+            registerWalkIn();
+        });
+        
+        // Walk-in register now button click
+        $('#walkin-register-now').click(function(e) {
+            e.preventDefault();
+            // Navigate to the book appointment section
+            $('#book-appointment-nav').click();
+            // Scroll to the walk-in registration card
+            setTimeout(() => {
+                const walkInCard = $('.card-header:contains("Walk-in Registration")').closest('.card');
+                if (walkInCard.length) {
+                    $('html, body').animate({
+                        scrollTop: walkInCard.offset().top - 20
+                    }, 500);
+                }
+            }, 300);
+        });
+        
+        // Reset appointment form
+        $('#reset-form-btn').click(function() {
+            $('#appointment-form')[0].reset();
+            $('#available-times').html('<option value="">Select date first</option>');
+        });
+        
+        // Date change for available times
+        $('#appointment-date').change(function() {
+            const selectedDate = $(this).val();
+            const selectedDoctor = $('#doctor-select').val();
+            
+            if (selectedDate && selectedDoctor) {
+                loadAvailableTimes(selectedDoctor, selectedDate);
+            }
+        });
+        
+        // Doctor change for available times
+        $('#doctor-select').change(function() {
+            const selectedDoctor = $(this).val();
+            const selectedDate = $('#appointment-date').val();
+            
+            if (selectedDate && selectedDoctor) {
+                loadAvailableTimes(selectedDoctor, selectedDate);
+            }
+        });
+        
+        // Handle "Use current date/time" checkbox
+        $('#use-current-datetime').change(function() {
+            const useCurrentDateTime = $(this).is(':checked');
+            
+            // Toggle disabled state of date and time fields
+            $('#appointment-date, #available-times').prop('disabled', useCurrentDateTime);
+            
+            if (useCurrentDateTime) {
+                // Show message about immediate booking
+                if (!$('#immediate-booking-msg').length) {
+                    $('<div id="immediate-booking-msg" class="alert alert-info mt-2">' +
+                      '<i class="mdi mdi-information-outline me-2"></i>' +
+                      'Your appointment will be scheduled for today and you will immediately join the queue.' +
+                      '</div>').insertAfter('#use-current-datetime').closest('.form-check');
+                }
+            } else {
+                // Remove message if exists
+                $('#immediate-booking-msg').remove();
+            }
+        });
+        
+        // Profile edit button
+        $('#edit-profile-btn').click(function() {
+            enableProfileForm(true);
+        });
+        
+        // Profile cancel button
+        $('#cancel-edit-btn').click(function() {
+            enableProfileForm(false);
+        });
+        
+        // Profile save button
+        $('#save-profile-btn').click(function() {
+            saveProfileChanges();
+        });
+        
+        // Password form submission
+        $('#password-form').submit(function(e) {
+            e.preventDefault();
+            changePassword();
+        });
+        
+        // Filter appointments
+        $('#apply-filter-btn').click(function() {
+            applyAppointmentFilters();
+        });
+        
+        // Reset filters
+        $('#reset-filter-btn').click(function() {
+            resetAppointmentFilters();
+        });
+        
+        // Cancel appointment from modal
+        $('#modal-cancel-btn').click(function() {
+            if (currentAppointmentId) {
+                cancelAppointment(currentAppointmentId);
+            }
+        });
+        
+        // Refresh queue status
+        $('#refresh-queue-btn').click(function() {
+            const nextAppointment = getNextScheduledAppointment();
+            if (nextAppointment) {
+                checkQueueStatus(nextAppointment.doctor_id, nextAppointment.appointment_date, nextAppointment.id);
+            }
+        });
+        
+        // Assign queue number
+        $('#assign-queue-btn').click(function() {
+            const nextAppointment = getNextScheduledAppointment();
+            if (nextAppointment) {
+                const today = new Date().toISOString().split('T')[0];
+                if (nextAppointment.appointment_date === today) {
+                    // Show loading indicator
+                    $(this).html('<i class="spinner-border spinner-border-sm"></i> Assigning...').prop('disabled', true);
+                    
+                    // Call the assign queue API
+                    assignQueueNumber(nextAppointment.doctor_id, today, nextAppointment.id);
+                } else {
+                    showAlert('Queue numbers can only be assigned for today\'s appointments', 'warning');
+                }
+            } else {
+                showAlert('No scheduled appointments found for today', 'warning');
+            }
+        });
+    }
+    
+    // Show alert message
+    function showAlert(message, type = 'success', autoclose = true) {
+        const id = 'alert-' + Date.now();
+        const alertHtml = `
+            <div id="${id}" class="alert alert-${type} alert-dismissible fade show" role="alert">
+                ${message}
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+            </div>
+        `;
+        
+        $('#alerts-container').append(alertHtml);
+        
+        if (autoclose) {
+            setTimeout(() => {
+                $(`#${id}`).fadeOut(500, function() {
+                    $(this).remove();
+                });
+            }, 5000);
+        }
+    }
+    
+    // Format date for display
+    function formatDate(dateStr) {
+        const date = new Date(dateStr);
+        return date.toLocaleDateString('en-US', {
+            year: 'numeric',
+            month: 'short',
+            day: 'numeric'
+        });
+    }
+    
+    // Format time for display (12-hour format)
+    function formatTime(timeStr) {
+        const [hours, minutes] = timeStr.split(':');
+        const hour = parseInt(hours);
+        const ampm = hour >= 12 ? 'PM' : 'AM';
+        const hour12 = hour % 12 || 12;
+        return `${hour12}:${minutes} ${ampm}`;
+    }
+    
+    // Get status badge HTML
+    function getStatusBadge(status) {
+        let badgeClass = '';
+        switch(status.toLowerCase()) {
+            case 'scheduled':
+                badgeClass = 'bg-primary';
+                break;
+            case 'completed':
+                badgeClass = 'bg-success';
+                break;
+            case 'cancelled':
+                badgeClass = 'bg-danger';
+                break;
+            case 'no-show':
+                badgeClass = 'bg-warning';
+                break;
+            case 'in-progress':
+                badgeClass = 'bg-info';
+                break;
+            default:
+                badgeClass = 'bg-secondary';
+        }
+        
+        return `<span class="badge ${badgeClass}">${status}</span>`;
+    }
+    
+    // Fetch appointments from the server
+    function fetchAppointments() {
+        // Return a Promise to allow for .then() chaining
+        return new Promise((resolve, reject) => {
+            $.ajax({
+                url: '../api/appointment.php',
+                type: 'GET',
+                dataType: 'json',
+                headers: {
+                    'Cache-Control': 'no-cache',
+                    'X-Requested-With': 'XMLHttpRequest'
+                },
+                success: function(response) {
+                    console.log('Appointments fetched:', response);
+                    
+                    if (!Array.isArray(response)) {
+                        console.error('Invalid appointments response:', response);
+                        showAlert('Failed to load appointments data', 'danger');
+                        reject(new Error('Invalid appointments response'));
+                        return;
+                    }
+                    
+                    currentAppointments = response;
+                    filteredAppointments = [...currentAppointments];
+                    
+                    // Update UI elements
+                    updateAppointmentsUI(currentAppointments);
+                    updateDashboardStats();
+                    updateNextAppointmentAlert();
+                    
+                    // Set up queue polling if we have appointments
+                    setupQueuePolling();
+                    
+                    // Resolve the promise with the appointments data
+                    resolve(response);
+                },
+                error: function(xhr, status, error) {
+                    console.error('Error fetching appointments:', error);
+                    showAlert('Failed to load appointments. Please try again later.', 'danger');
+                    
+                    // Clear appointment tables
+                    $('#appointments-table-body').html('<tr><td colspan="6" class="text-center text-danger">Failed to load appointments</td></tr>');
+                    $('#recent-appointments-table').html('<tr><td colspan="5" class="text-center text-danger">Failed to load appointments</td></tr>');
+                    
+                    // Reject the promise with the error
+                    reject(error);
+                }
+            });
+        });
+    }
+    
+    // Update the appointments UI
+    function updateAppointmentsUI(appointments) {
+        // Sort appointments by date and time (upcoming first)
+        appointments.sort(function(a, b) {
+            let dateA = new Date(a.appointment_date + 'T' + a.appointment_time);
+            let dateB = new Date(b.appointment_date + 'T' + b.appointment_time);
+            return dateA - dateB;
+        });
+        
+        // Update main appointments table
+        updateAppointmentsTable(appointments);
+        
+        // Update recent appointments on dashboard
+        updateRecentAppointmentsTable(appointments.slice(0, 5));
+    }
+    
+    // Update the main appointments table
+    function updateAppointmentsTable(appointments) {
+        const tableBody = $('#appointments-table-body');
+        
+        if (!appointments || appointments.length === 0) {
+            tableBody.html('<tr><td colspan="6" class="text-center">No appointments found. Book your first appointment now!</td></tr>');
+            return;
+        }
+        
+        let tableContent = '';
+        
+        appointments.forEach(function(appointment) {
+            const formattedDate = formatDate(appointment.appointment_date);
+            const formattedTime = formatTime(appointment.appointment_time);
+            const statusBadge = getStatusBadge(appointment.status);
+            
+            const canCancel = appointment.status === 'scheduled';
+            
+            tableContent += `
+                <tr>
+                    <td>${appointment.doctor_name || 'Unknown'}</td>
+                    <td>${formattedDate}</td>
+                    <td>${formattedTime}</td>
+                    <td>${appointment.purpose || 'General Visit'}</td>
+                    <td>${statusBadge}</td>
+                    <td>
+                        <button class="btn btn-sm btn-primary" onclick="viewAppointmentDetails(${appointment.id})">
+                            <i class="mdi mdi-eye"></i>
+                        </button>
+                        ${canCancel ? `
+                        <button class="btn btn-sm btn-danger" onclick="cancelAppointment(${appointment.id})">
+                            <i class="mdi mdi-calendar-remove"></i>
+                        </button>
+                        ` : ''}
+                    </td>
+                </tr>
+            `;
+        });
+        
+        tableBody.html(tableContent);
+    }
+    
+    // Update the recent appointments table on dashboard
+    function updateRecentAppointmentsTable(appointments) {
+        const tableBody = $('#recent-appointments-table');
+        
+        if (!appointments || appointments.length === 0) {
+            tableBody.html('<tr><td colspan="5" class="text-center">No appointments found. Book your first appointment now!</td></tr>');
+            return;
+        }
+        
+        let tableContent = '';
+        
+        appointments.forEach(function(appointment) {
+            const formattedDate = formatDate(appointment.appointment_date);
+            const formattedTime = formatTime(appointment.appointment_time);
+            const statusBadge = getStatusBadge(appointment.status);
+            
+            tableContent += `
+                <tr>
+                    <td>${appointment.doctor_name || 'Unknown'}</td>
+                    <td>${formattedDate}</td>
+                    <td>${formattedTime}</td>
+                    <td>${appointment.purpose || 'General Visit'}</td>
+                    <td>${statusBadge}</td>
+                </tr>
+            `;
+        });
+        
+        tableBody.html(tableContent);
+    }
+    
+    // Update dashboard statistics
+    function updateDashboardStats() {
+        // Count upcoming appointments
+        const upcomingAppointments = currentAppointments.filter(a => 
+            a.status === 'scheduled' && new Date(a.appointment_date) >= new Date().setHours(0,0,0,0)
+        );
+        
+        // Count completed visits
+        const completedVisits = currentAppointments.filter(a => 
+            a.status === 'completed'
+        );
+        
+        // Update the dashboard counters
+        $('#upcoming-appointments-count').text(upcomingAppointments.length);
+        $('#completed-visits-count').text(completedVisits.length);
+        $('#medical-records-count').text(currentMedicalRecords.length || 0);
+    }
+    
+    // Update next appointment alert
+    function updateNextAppointmentAlert() {
+        // Find the next scheduled appointment
+        const today = new Date().setHours(0,0,0,0);
+        const upcomingAppointments = currentAppointments.filter(a => 
+            a.status === 'scheduled' && new Date(a.appointment_date) >= today
+        );
+        
+        if (upcomingAppointments.length === 0) {
+            $('#next-appointment-alert').addClass('d-none');
+            return;
+        }
+        
+        // Sort by date and time
+        upcomingAppointments.sort(function(a, b) {
+            let dateA = new Date(a.appointment_date + 'T' + a.appointment_time);
+            let dateB = new Date(b.appointment_date + 'T' + b.appointment_time);
+            return dateA - dateB;
+        });
+        
+        const nextAppointment = upcomingAppointments[0];
+        
+        // Update the alert content
+        const formattedDate = formatDate(nextAppointment.appointment_date);
+        const formattedTime = formatTime(nextAppointment.appointment_time);
+        
+        $('#next-appointment-info').html(`
+            You have an appointment with <strong>Dr. ${nextAppointment.doctor_name || 'Unknown'}</strong>
+            on <strong>${formattedDate}</strong> at <strong>${formattedTime}</strong>
+            for <strong>${nextAppointment.purpose || 'General Visit'}</strong>.
+        `);
+        
+        // Set the view and cancel buttons
+        $('#view-appointment-btn').off('click').on('click', function() {
+            viewAppointmentDetails(nextAppointment.id);
+        });
+        
+        $('#cancel-appointment-btn').off('click').on('click', function() {
+            cancelAppointment(nextAppointment.id);
+        });
+        
+        // Show the alert
+        $('#next-appointment-alert').removeClass('d-none');
+    }
+    
+    // View appointment details
+    function viewAppointmentDetails(appointmentId) {
+        // Find the appointment
+        const appointment = currentAppointments.find(a => a.id == appointmentId);
+        
+        if (!appointment) {
+            showAlert('Appointment not found', 'danger');
+            return;
+        }
+        
+        // Store current appointment ID
+        currentAppointmentId = appointmentId;
+        
+        // Update modal content
+        $('#modal-doctor-name').text(`Dr. ${appointment.doctor_name || 'Unknown'}`);
+        $('#modal-doctor-specialization').text(appointment.specialization || 'General Practitioner');
+        $('#modal-appointment-date').text(formatDate(appointment.appointment_date));
+        $('#modal-appointment-time').text(formatTime(appointment.appointment_time));
+        $('#modal-appointment-status').html(getStatusBadge(appointment.status));
+        $('#modal-appointment-purpose').text(appointment.purpose || 'General Visit');
+        $('#modal-appointment-notes').text(appointment.notes || 'No additional notes');
+        
+        // Show/hide cancel button based on status
+        if (appointment.status === 'scheduled') {
+            $('#modal-cancel-btn').show();
+        } else {
+            $('#modal-cancel-btn').hide();
+        }
+        
+        // Show the modal
+        const modal = new bootstrap.Modal(document.getElementById('appointment-detail-modal'));
+        modal.show();
+    }
+    
+    // Cancel appointment
+    function cancelAppointment(appointmentId) {
+        if (confirm('Are you sure you want to cancel this appointment?')) {
+            $.ajax({
+                url: '../api/appointment.php',
+                type: 'PUT',
+                contentType: 'application/json',
+                data: JSON.stringify({
+                    id: appointmentId,
+                    status: 'cancelled'
+                }),
+                success: function(response) {
+                    console.log('Cancel appointment response:', response);
+                    
+                    // Check if response indicates error
+                    if (response.status === 'error') {
+                        showAlert('Error: ' + response.message, 'danger');
+                        return;
+                    }
+                    
+                    showAlert('Appointment cancelled successfully', 'success');
+                    
+                    // Close modal if open
+                    const modal = bootstrap.Modal.getInstance(document.getElementById('appointment-detail-modal'));
+                    if (modal) {
+                        modal.hide();
+                    }
+                    
+                    // Refresh appointments
+                    fetchAppointments();
+                },
+                error: function(xhr, status, error) {
+                    console.error('Error cancelling appointment:', error);
+                    showAlert('Failed to cancel appointment: ' + error, 'danger');
+                }
+            });
+        }
+    }
+    
+    // Apply appointment filters
+    function applyAppointmentFilters() {
+        const statusFilter = $('#status-filter').val();
+        const dateFromFilter = $('#date-from-filter').val();
+        const dateToFilter = $('#date-to-filter').val();
+        
+        // Filter appointments
+        filteredAppointments = currentAppointments.filter(function(appointment) {
+            // Status filter
+            if (statusFilter !== 'all' && appointment.status !== statusFilter) {
+                return false;
+            }
+            
+            // Date range filter
+            if (dateFromFilter && appointment.appointment_date < dateFromFilter) {
+                return false;
+            }
+            
+            if (dateToFilter && appointment.appointment_date > dateToFilter) {
+                return false;
+            }
+            
+            return true;
+        });
+        
+        // Update UI with filtered appointments
+        updateAppointmentsTable(filteredAppointments);
+    }
+    
+    // Reset appointment filters
+    function resetAppointmentFilters() {
+        $('#status-filter').val('all');
+        $('#date-from-filter').val('');
+        $('#date-to-filter').val('');
+        
+        // Reset filteredAppointments
+        filteredAppointments = [...currentAppointments];
+        
+        // Update UI
+        updateAppointmentsTable(filteredAppointments);
+    }
+    
+    // Fetch available doctors
+    function fetchDoctors() {
+        $.ajax({
+            url: '../api/doctor.php',
+            type: 'GET',
+            dataType: 'json',
+            headers: {
+                'Cache-Control': 'no-cache',
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            success: function(response) {
+                console.log('Doctors fetched:', response);
+                
+                if (!Array.isArray(response)) {
+                    console.error('Invalid doctors response:', response);
+                    showAlert('Failed to load doctors data', 'danger');
+                    return;
+                }
+                
+                allDoctors = response;
+                
+                // Populate doctor select dropdown
+                populateDoctorSelect(response);
+            },
+            error: function(xhr, status, error) {
+                console.error('Error fetching doctors:', error);
+                showAlert('Failed to load doctors. Please try again later.', 'danger');
+                
+                // Add a default error option
+                $('#doctor-select').html('<option value="">Error loading doctors</option>');
+            }
+        });
+    }
+    
+    // Populate doctor select dropdown
+    function populateDoctorSelect(doctors) {
+        const doctorSelect = $('#doctor-select');
+        doctorSelect.html('<option value="">Choose a doctor</option>');
+        
+        // Also populate the walk-in doctor select
+        const walkinDoctorSelect = $('#walkin-doctor-select');
+        walkinDoctorSelect.html('<option value="">Choose a doctor</option>');
+        
+        if (!doctors || doctors.length === 0) {
+            doctorSelect.append('<option value="" disabled>No doctors available</option>');
+            walkinDoctorSelect.append('<option value="" disabled>No doctors available</option>');
+            return;
+        }
+        
+        doctors.forEach(function(doctor) {
+            const option = $('<option></option>')
+                .attr('value', doctor.id)
+                .text(`Dr. ${doctor.full_name}${doctor.specialization ? ` (${doctor.specialization})` : ''}`);
+            
+            doctorSelect.append(option);
+            
+            // Clone for walk-in select
+            const walkinOption = option.clone();
+            walkinDoctorSelect.append(walkinOption);
+        });
+    }
+    
+    // Load available times for doctor and date
+    function loadAvailableTimes(doctorId, date) {
+        // In a real app, you would fetch available times from the server
+        // For now, we'll simulate with sample times
+        const availableTimesSelect = $('#available-times');
+        availableTimesSelect.html('<option value="">Loading available times...</option>');
+        
+        setTimeout(function() {
+            // Generate time slots from 9 AM to 5 PM in 30-minute intervals
+            const timeSlots = [];
+            for (let hour = 9; hour < 17; hour++) {
+                for (let minute = 0; minute < 60; minute += 30) {
+                    const formattedHour = hour.toString().padStart(2, '0');
+                    const formattedMinute = minute.toString().padStart(2, '0');
+                    timeSlots.push(`${formattedHour}:${formattedMinute}`);
+                }
+            }
+            
+            // Simulate some booked times by removing random slots
+            const availableTimes = timeSlots.filter(() => Math.random() > 0.3);
+            
+            if (availableTimes.length === 0) {
+                availableTimesSelect.html('<option value="" disabled>No available times on selected date</option>');
+                return;
+            }
+            
+            availableTimesSelect.html('<option value="">Select a time</option>');
+            
+            availableTimes.forEach(function(time) {
+                const option = $('<option></option>')
+                    .attr('value', time)
+                    .text(formatTime(time));
+                
+                availableTimesSelect.append(option);
+            });
+        }, 500);
+    }
+    
+    // Book a new appointment
+    function bookAppointment() {
+        const doctorId = $('#doctor-select').val();
+        const purpose = $('#appointment-purpose').val();
+        let date = $('#appointment-date').val();
+        let time = $('#available-times').val();
+        const notes = $('#appointment-notes').val();
+        const useCurrentDateTime = $('#use-current-datetime').is(':checked');
+        
+        // If use current date/time is checked, set to current values
+        if (useCurrentDateTime) {
+            const now = new Date();
+            date = now.toISOString().split('T')[0]; // Current date in YYYY-MM-DD format
+            
+            // Round current time to nearest 30 min slot
+            let hours = now.getHours();
+            let minutes = now.getMinutes() >= 30 ? 30 : 0;
+            
+            // If after hours (after 5pm), set to next day 9am
+            if (hours >= 17) {
+                const tomorrow = new Date();
+                tomorrow.setDate(tomorrow.getDate() + 1);
+                date = tomorrow.toISOString().split('T')[0];
+                hours = 9;
+                minutes = 0;
+            } else if (hours < 9) {
+                // If before hours (before 9am), set to 9am
+                hours = 9;
+                minutes = 0;
+            }
+            
+            time = `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
+        }
+        
+        // Validate required fields
+        if (!doctorId || !purpose || !date || !time) {
+            showAlert('Please fill in all required fields', 'danger');
+            return;
+        }
+        
+        // Get patient ID from hidden field or global variable
+        const patientId = window.patientId || $('#patient-id-hidden').val();
+        
+        // Create appointment data
+        const appointmentData = {
+            patient_id: patientId, // Explicitly include patient_id
+            doctor_id: doctorId,
+            appointment_date: date,
+            appointment_time: time,
+            purpose: purpose,
+            notes: notes || '', // Ensure notes is never null/undefined
+            status: 'scheduled',
+            request_immediate: useCurrentDateTime // Flag for immediate processing
+        };
+        
+        // Verify all required fields are present
+        const requiredFields = ['patient_id', 'doctor_id', 'appointment_date', 'appointment_time', 'purpose'];
+        const missingFields = requiredFields.filter(field => !appointmentData[field]);
+        
+        if (missingFields.length > 0) {
+            console.error('Missing required fields:', missingFields);
+            showAlert('Cannot book appointment: Missing required fields: ' + missingFields.join(', '), 'danger');
+            $('#book-appointment-btn').prop('disabled', false);
+            return;
+        }
+        
+        console.log('Booking appointment:', appointmentData);
+        
+        // Show loading
+        $('#book-appointment-btn').prop('disabled', true).html('<i class="spinner-border spinner-border-sm"></i> Booking...');
+        
+        // Submit to API
+        $.ajax({
+            url: '../api/appointment.php',
+            type: 'POST',
+            contentType: 'application/json',
+            data: JSON.stringify(appointmentData),
+            success: function(response) {
+                console.log('Book appointment response:', response);
+                
+                // Reset button
+                $('#book-appointment-btn').prop('disabled', false).html('<i class="mdi mdi-calendar-check"></i> Book Appointment');
+                
+                // Check if response indicates error
+                if (response.status === 'error') {
+                    showAlert('Error: ' + response.message, 'danger');
+                    return;
+                }
+                
+                // Extract appointment ID from response
+                let appointmentId = null;
+                if (response.appointment_id) {
+                    appointmentId = response.appointment_id;
+                } else if (response.id) {
+                    appointmentId = response.id;
+                }
+                
+                showAlert('Appointment booked successfully!', 'success');
+                
+                // Reset form
+                $('#appointment-form')[0].reset();
+                $('#available-times').html('<option value="">Select date first</option>');
+                
+                // Refresh appointments
+                try {
+                    // Call fetchAppointments which now returns a Promise
+                    fetchAppointments()
+                        .then(() => {
+                            // If it's today's appointment, immediately assign queue number
+                            if (appointmentId && (useCurrentDateTime || date === new Date().toISOString().split('T')[0])) {
+                                assignQueueNumber(doctorId, date, appointmentId);
+                            }
+                        })
+                        .catch(err => {
+                            console.warn('Failed to refresh appointments after booking:', err);
+                            // If we have the appointment ID, we can still assign queue number even if refresh failed
+                            if (appointmentId && (useCurrentDateTime || date === new Date().toISOString().split('T')[0])) {
+                                assignQueueNumber(doctorId, date, appointmentId);
+                            }
+                        });
+                } catch (err) {
+                    console.error('Error refreshing appointments:', err);
+                    // Still try to assign queue number if possible
+                    if (appointmentId && (useCurrentDateTime || date === new Date().toISOString().split('T')[0])) {
+                        assignQueueNumber(doctorId, date, appointmentId);
+                    }
+                }
+                
+                // Show confirmation with option to view queue status
+                Swal.fire({
+                    title: 'Appointment Booked!',
+                    html: `
+                        <p>Your appointment has been successfully booked.</p>
+                        <p><strong>Date:</strong> ${formatDate(date)}<br>
+                        <strong>Time:</strong> ${formatTime(time)}</p>
+                        ${useCurrentDateTime ? '<p>You have been added to today\'s queue.</p>' : ''}
+                    `,
+                    icon: 'success',
+                    showCancelButton: true,
+                    confirmButtonText: 'View Queue Status',
+                    cancelButtonText: 'View Appointments',
+                }).then((result) => {
+                    if (result.isConfirmed) {
+                        // Navigate to dashboard and show queue status
+                        $('#dashboard-nav').click();
+                        if (appointmentId && (useCurrentDateTime || date === new Date().toISOString().split('T')[0])) {
+                            // Trigger queue check
+                            setTimeout(() => checkQueueStatus(doctorId, date, appointmentId), 500);
+                        }
+                    } else {
+                        // Switch to appointments section
+                        $('#appointments-nav').click();
+                    }
+                });
+            },
+            error: function(xhr, status, error) {
+                console.error('Error booking appointment:', error);
+                console.log('XHR status:', status);
+                console.log('XHR object:', xhr);
+                
+                let errorMsg = error;
+                
+                // Try to parse response JSON if available
+                try {
+                    if (xhr.responseText) {
+                        const errorData = JSON.parse(xhr.responseText);
+                        if (errorData && errorData.message) {
+                            errorMsg = errorData.message;
+                        }
+                    }
+                } catch (e) {
+                    console.warn('Could not parse error response JSON:', e);
+                }
+                
+                // Display detailed error message
+                showAlert('Failed to book appointment: ' + errorMsg, 'danger', false);
+                
+                // Debug information in console
+                console.debug('Appointment data sent:', appointmentData);
+                
+                // Reset button
+                $('#book-appointment-btn').prop('disabled', false).html('<i class="mdi mdi-calendar-check"></i> Book Appointment');
+            }
+        });
+    }
+    
+    // Assign queue number to the appointment
+    function assignQueueNumber(doctorId, date, appointmentId) {
+        console.log(`Assigning queue number for doctor ${doctorId} on ${date} for appointment ${appointmentId}`);
+        
+        // Show loading indicator
+        $('#queue-status-info').html(`
+            <div class="text-center my-3">
+                <div class="spinner-border text-primary" role="status">
+                    <span class="visually-hidden">Loading...</span>
+                </div>
+                <p class="mt-2">Assigning queue number...</p>
+            </div>
+        `);
+        
+        // Show queue status alert if not already visible
+        $('#queue-status-alert').removeClass('d-none');
+        
+        $.ajax({
+            url: `../api/appointment.php?action=assign_queue&doctor_id=${doctorId}&date=${date}`,
+            type: 'GET',
+            dataType: 'json',
+            headers: {
+                'Cache-Control': 'no-cache',
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            success: function(response) {
+                console.log('Queue assignment response:', response);
+                
+                // Reset assign queue button
+                $('#assign-queue-btn').html('<i class="mdi mdi-numeric"></i> Assign Queue Number').prop('disabled', false);
+                
+                // Check if response indicates error
+                if (response.status === 'error') {
+                    showAlert('Error assigning queue number: ' + response.message, 'danger');
+                    return;
+                }
+                
+                // Show success message
+                showAlert('Queue number assigned successfully!', 'success');
+                
+                // Now check the queue status to get queue number
+                checkQueueStatus(doctorId, date, appointmentId);
+            },
+            error: function(xhr, status, error) {
+                console.error('Error assigning queue number:', error);
+                
+                // Reset assign queue button
+                $('#assign-queue-btn').html('<i class="mdi mdi-numeric"></i> Assign Queue Number').prop('disabled', false);
+                
+                // Show error message
+                showAlert('Failed to assign queue number: ' + error, 'danger');
+                
+                // Still try to refresh queue status
+                setTimeout(() => {
+                    checkQueueStatus(doctorId, date, appointmentId);
+                }, 1000);
+            }
+        });
+    }
+    
+    // Fetch medical records
+    function fetchMedicalRecords() {
+        // In a real app, you would fetch medical records from the server
+        // For now, we'll use sample data
+        
+        $.ajax({
+            url: '../api/medical_record.php',
+            type: 'GET',
+            dataType: 'text', // Changed from 'json' to 'text' to handle malformed JSON
+            headers: {
+                'Cache-Control': 'no-cache',
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            success: function(rawResponse) {
+                // Try to clean and parse the JSON response 
+                let response;
+                try {
+                    // Clean the response to handle potential BOM or unwanted characters
+                    const cleanedResponse = rawResponse
+                        .trim()
+                        .replace(/^\uFEFF/, '')  // Remove BOM
+                        .replace(/[\x00-\x1F\x7F-\x9F]/g, '') // Remove control chars
+                        .replace(/[\u200B-\u200D\uFEFF]/g, ''); // Remove zero-width spaces
+                    
+                    // Try to parse the cleaned response
+                    response = JSON.parse(cleanedResponse);
+                    console.log('Medical records fetched:', response);
+                } catch (e) {
+                    console.error('Error parsing medical records JSON:', e, 'Raw response:', rawResponse);
+                    
+                    // Attempt to extract valid JSON by finding the first '{' and last '}'
+                    const jsonStart = rawResponse.indexOf('{');
+                    const jsonEnd = rawResponse.lastIndexOf('}') + 1;
+                    
+                    if (jsonStart >= 0 && jsonEnd > jsonStart) {
+                        const extractedJson = rawResponse.substring(jsonStart, jsonEnd);
+                        try {
+                            response = JSON.parse(extractedJson);
+                            console.log('Successfully extracted valid JSON from response:', response);
+                        } catch (e2) {
+                            console.error('Failed to extract valid JSON:', e2);
+                            showAlert('Failed to parse medical records data. Please contact the administrator.', 'danger');
+                            currentMedicalRecords = [];
+                            updateMedicalRecordsUI([]);
+                            updateDashboardStats();
+                            return;
+                        }
+                    } else {
+                        showAlert('Invalid medical records response format', 'danger');
+                        currentMedicalRecords = [];
+                        updateMedicalRecordsUI([]);
+                        updateDashboardStats();
+                        return;
+                    }
+                }
+                
+                // Process the successfully parsed response
+                if (response.status === 'error') {
+                    console.error('Error fetching medical records:', response.message);
+                    showAlert('Failed to load medical records: ' + response.message, 'danger');
+                    currentMedicalRecords = [];
+                } else if (Array.isArray(response)) {
+                    // Direct array response (older API format)
+                    currentMedicalRecords = response;
+                    updateMedicalRecordsUI(currentMedicalRecords);
+                    updateDashboardStats();
+                } else if (response.status === 'success') {
+                    // New API format with records array and status
+                    if (response.message) {
+                        console.log('API message:', response.message);
+                    }
+                    
+                    if (Array.isArray(response.records)) {
+                        currentMedicalRecords = response.records;
+                        updateMedicalRecordsUI(currentMedicalRecords);
+                        updateDashboardStats();
+                    } else {
+                        console.warn('Response has success status but no records array:', response);
+                        currentMedicalRecords = [];
+                        updateMedicalRecordsUI([]);
+                        updateDashboardStats();
+                    }
+                } else {
+                    console.error('Invalid medical records response:', response);
+                    showAlert('Failed to load medical records data', 'danger');
+                    currentMedicalRecords = [];
+                }
+            },
+            error: function(xhr, status, error) {
+                console.error('Error fetching medical records:', error);
+                
+                // Check if 404 Not Found error
+                if (xhr.status === 404) {
+                    console.error('Medical records API endpoint not found (404)');
+                    showAlert('Medical records functionality is currently unavailable. The system administrator has been notified.', 'warning', false);
+                    
+                    // Show specific error in medical records table
+                    $('#medical-records-table').html('<tr><td colspan="5" class="text-center text-warning">' +
+                        '<i class="mdi mdi-alert-circle me-2"></i> ' +
+                        'Medical records service is temporarily unavailable.' +
+                        '</td></tr>');
+                } else {
+                    showAlert('Failed to load medical records. Please try again later.', 'danger');
+                    
+                    // Show error in medical records table
+                    $('#medical-records-table').html('<tr><td colspan="5" class="text-center text-danger">' +
+                        '<i class="mdi mdi-alert me-2"></i> ' +
+                        'Failed to load medical records: ' + (error || 'Unknown error') +
+                        '<br><button class="btn btn-sm btn-outline-primary mt-2" onclick="fetchMedicalRecords()">Try Again</button>' +
+                        '</td></tr>');
+                }
+                
+                currentMedicalRecords = [];
+            }
+        });
+    }
+    
+    // Update medical records UI
+    function updateMedicalRecordsUI(records) {
+        const tableBody = $('#medical-records-table');
+        
+        if (!records || records.length === 0) {
+            tableBody.html('<tr><td colspan="5" class="text-center">No medical records found.</td></tr>');
+            return;
+        }
+        
+        let tableContent = '';
+        
+        // Sort records by date (newest first)
+        records.sort(function(a, b) {
+            return new Date(b.visit_date) - new Date(a.visit_date);
+        });
+        
+        records.forEach(function(record) {
+            const formattedDate = formatDate(record.visit_date);
+            
+            tableContent += `
+                <tr>
+                    <td>${formattedDate}</td>
+                    <td>${record.doctor_name || 'Unknown'}</td>
+                    <td>${record.diagnosis || 'N/A'}</td>
+                    <td>${record.treatment || 'N/A'}</td>
+                    <td>
+                        <button class="btn btn-sm btn-primary" onclick="viewMedicalRecord(${record.id})">
+                            <i class="mdi mdi-eye"></i> View
+                        </button>
+                    </td>
+                </tr>
+            `;
+        });
+        
+        tableBody.html(tableContent);
+    }
+    
+    // View medical record
+    function viewMedicalRecord(recordId) {
+        // Find the record
+        const record = currentMedicalRecords.find(r => r.id == recordId);
+        
+        if (!record) {
+            showAlert('Medical record not found', 'danger');
+            return;
+        }
+        
+        alert('Medical record details would be shown in a modal. This feature is under development.');
+    }
+    
+    // Enable/disable profile form for editing
+    function enableProfileForm(enable) {
+        // Toggle form field disabled state
+        $('#profile-form input, #profile-form select, #profile-form textarea').prop('disabled', !enable);
+        
+        // Show/hide action buttons
+        if (enable) {
+            $('#profile-buttons').show();
+            $('#edit-profile-btn').hide();
+        } else {
+            $('#profile-buttons').hide();
+            $('#edit-profile-btn').show();
+        }
+    }
+    
+    // Save profile changes
+    function saveProfileChanges() {
+        // Get form data
+        const profileData = {
+            full_name: $('#profile-name').val(),
+            phone: $('#profile-phone').val(),
+            address: $('#profile-address').val(),
+            gender: $('#profile-gender').val(),
+            emergency_contact: $('#profile-emergency-contact').val(),
+            emergency_phone: $('#profile-emergency-phone').val(),
+            medical_history: $('#profile-medical-history').val()
+        };
+        
+        console.log('Saving profile changes:', profileData);
+        
+        // Show loading
+        $('#save-profile-btn').prop('disabled', true).html('<i class="spinner-border spinner-border-sm"></i> Saving...');
+        
+        // Submit to API
+        $.ajax({
+            url: '../api/patient.php',
+            type: 'PUT',
+            contentType: 'application/json',
+            data: JSON.stringify(profileData),
+            success: function(response) {
+                console.log('Save profile response:', response);
+                
+                // Reset button
+                $('#save-profile-btn').prop('disabled', false).html('<i class="mdi mdi-content-save"></i> Save Changes');
+                
+                // Check if response indicates error
+                if (response.status === 'error') {
+                    showAlert('Error: ' + response.message, 'danger');
+                    return;
+                }
+                
+                showAlert('Profile updated successfully!', 'success');
+                
+                // Disable form editing
+                enableProfileForm(false);
+                
+                // Update medical history section if it was changed
+                if ($('#medical-history-content').length) {
+                    $('#medical-history-content').html('<p>' + profileData.medical_history + '</p>');
+                }
+            },
+            error: function(xhr, status, error) {
+                console.error('Error saving profile:', error);
+                showAlert('Failed to save profile changes: ' + error, 'danger');
+                
+                // Reset button
+                $('#save-profile-btn').prop('disabled', false).html('<i class="mdi mdi-content-save"></i> Save Changes');
+            }
+        });
+    }
+    
+    // Change password
+    function changePassword() {
+        const currentPassword = $('#current-password').val();
+        const newPassword = $('#new-password').val();
+        const confirmPassword = $('#confirm-password').val();
+        
+        // Validate passwords
+        if (!currentPassword || !newPassword || !confirmPassword) {
+            showAlert('Please fill in all password fields', 'danger');
+            return;
+        }
+        
+        if (newPassword !== confirmPassword) {
+            showAlert('New passwords do not match', 'danger');
+            return;
+        }
+        
+        if (newPassword.length < 6) {
+            showAlert('New password must be at least 6 characters long', 'danger');
+            return;
+        }
+        
+        // Prepare data
+        const passwordData = {
+            current_password: currentPassword,
+            new_password: newPassword
+        };
+        
+        console.log('Changing password...');
+        
+        // Show loading
+        $('#change-password-btn').prop('disabled', true).html('<i class="spinner-border spinner-border-sm"></i> Changing...');
+        
+        // Submit to API
+        $.ajax({
+            url: '../api/change_password.php',
+            type: 'POST',
+            contentType: 'application/json',
+            data: JSON.stringify(passwordData),
+            success: function(response) {
+                console.log('Change password response:', response);
+                
+                // Reset button
+                $('#change-password-btn').prop('disabled', false).html('<i class="mdi mdi-lock-reset"></i> Change Password');
+                
+                // Check if response indicates error
+                if (response.status === 'error') {
+                    showAlert('Error: ' + response.message, 'danger');
+                    return;
+                }
+                
+                showAlert('Password changed successfully!', 'success');
+                
+                // Reset form
+                $('#password-form')[0].reset();
+            },
+            error: function(xhr, status, error) {
+                console.error('Error changing password:', error);
+                showAlert('Failed to change password: ' + error, 'danger');
+                
+                // Reset button
+                $('#change-password-btn').prop('disabled', false).html('<i class="mdi mdi-lock-reset"></i> Change Password');
+            }
+        });
+    }
+    
+    // Find the next scheduled appointment
+    function getNextScheduledAppointment() {
+        const today = new Date().toISOString().split('T')[0];
+        
+        // Filter to find upcoming scheduled appointments
+        const upcomingAppointments = currentAppointments.filter(appointment => 
+            appointment.status === 'scheduled' && 
+            appointment.appointment_date >= today
+        );
+        
+        // Sort by date and time
+        upcomingAppointments.sort((a, b) => {
+            const dateA = new Date(`${a.appointment_date}T${a.appointment_time}`);
+            const dateB = new Date(`${b.appointment_date}T${b.appointment_time}`);
+            return dateA - dateB;
+        });
+        
+        // Return the next appointment or null if none
+        return upcomingAppointments.length > 0 ? upcomingAppointments[0] : null;
+    }
+    
+    // Check queue status for an appointment
+    function checkQueueStatus(doctorId, appointmentDate, appointmentId) {
+        console.log(`Checking queue status for doctor ${doctorId} on ${appointmentDate} for appointment ${appointmentId}`);
+    
+        if (!doctorId || !appointmentDate || !appointmentId) {
+            console.error('Missing required parameters for queue status check');
+            return;
+        }
+        
+        // Defensive check - ensure doctor ID is a number
+        doctorId = parseInt(doctorId);
+        if (isNaN(doctorId) || doctorId <= 0) {
+            console.error('Invalid doctor ID for queue status: ' + doctorId);
+            return;
+        }
+        
+        // Always show queue status alert while loading
+        $('#queue-status-alert').removeClass('d-none');
+        $('#queue-status-info').html(`
+            <div class="text-center my-3">
+                <div class="spinner-border text-primary" role="status">
+                    <span class="visually-hidden">Loading...</span>
+                </div>
+                <p class="mt-2">Fetching queue status...</p>
+            </div>
+        `);
+        
+        // First assign queue numbers (to make sure all appointments have a queue number)
+        // This is important as some patients might not have queue numbers assigned yet
+        const assignQueueUrl = `../api/appointment.php?action=assign_queue&doctor_id=${encodeURIComponent(doctorId)}&date=${encodeURIComponent(appointmentDate)}`;
+        console.log('Assigning queue numbers first:', assignQueueUrl);
+        
+        // Call assign_queue first, then get queue status
+        $.ajax({
+            url: assignQueueUrl,
+            type: 'GET',
+            dataType: 'json',
+            timeout: 10000, // 10 second timeout
+            headers: {
+                'Cache-Control': 'no-cache',
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            success: function(assignResponse) {
+                console.log('Queue number assignment response:', assignResponse);
+                
+                // Now that queue numbers have been assigned, get the queue status
+                getQueueStatus(doctorId, appointmentDate, appointmentId);
+            },
+            error: function(xhr, status, error) {
+                console.error('Error assigning queue numbers:', error);
+                // Continue to queue status even if assignment fails
+                getQueueStatus(doctorId, appointmentDate, appointmentId);
+            }
+        });
+    }
+    
+    // Get queue status after queue numbers are assigned
+    function getQueueStatus(doctorId, appointmentDate, appointmentId) {
+        // Construct the URL with proper encoding
+        const queueUrl = `../api/appointment.php?action=queue_status&doctor_id=${encodeURIComponent(doctorId)}&date=${encodeURIComponent(appointmentDate)}`;
+        console.log('Fetching queue status from:', queueUrl);
+        
+        $.ajax({
+            url: queueUrl,
+            type: 'GET',
+            dataType: 'json',
+            timeout: 15000, // 15 second timeout
+            headers: {
+                'Cache-Control': 'no-cache',
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            success: function(response) {
+                console.log('Queue status response:', response);
+                
+                // Check if response is null or undefined
+                if (response === null || response === undefined) {
+                    console.error('Null or undefined response received');
+                    $('#queue-status-alert').removeClass('d-none');
+                    $('#queue-status-info').html(`
+                        <div class="alert alert-warning">
+                            <i class="mdi mdi-alert-circle me-2"></i>
+                            Could not get queue status: Empty response received
+                            <button class="btn btn-sm btn-outline-primary float-end" onclick="refreshQueueStatus()">
+                                Retry
+                            </button>
+                        </div>
+                    `);
+                    return;
+                }
+                
+                // Log the raw response for debugging
+                console.log('Raw queue status response:', response);
+                
+                // Handle array responses (same fix as in doctor dashboard)
+                if (Array.isArray(response)) {
+                    console.log('Response is an array of appointments, converting to proper structure');
+                    const appointments = response;
+                    response = {
+                        status: 'success',
+                        appointments: appointments,
+                        waiting: appointments.filter(a => a && a.status === 'scheduled'),
+                        completed: appointments.filter(a => a && a.status === 'completed'),
+                        skipped: appointments.filter(a => a && a.status === 'skipped'),
+                        current: null,
+                        next: null
+                    };
+                    
+                    // Find current appointment in queue (in-progress)
+                    response.current = appointments.find(a => a && a.status === 'in-progress');
+                    
+                    // Find next appointment if there's a current one
+                    if (response.current) {
+                        const currentQueueNumber = parseInt(response.current.queue_number || '0');
+                        response.next = appointments.find(a => 
+                            a && a.status === 'scheduled' && 
+                            parseInt(a.queue_number || '0') === currentQueueNumber + 1
+                        );
+                    }
+                }
+                
+                // Make sure all required properties exist
+                if (!response.appointments) response.appointments = [];
+                if (!response.waiting) response.waiting = [];
+                if (!response.completed) response.completed = [];
+                if (!response.skipped) response.skipped = [];
+                
+                // Log the processed response
+                console.log('Processed queue status response:', response);
+                
+                if (response.status === 'success' || Array.isArray(response)) {
+                    updateQueueStatusUI(response, appointmentId);
+                    
+                    // Store patient ID if it's not already set
+                    if (!patientId && response.appointments && response.appointments.length > 0) {
+                        const appointment = response.appointments.find(a => a.id == appointmentId);
+                        if (appointment) {
+                            patientId = appointment.patient_id;
+                        }
+                    }
+                    
+                    // If there are walk-ins, show a message about the walk-in queue
+                    if (response.walkins && response.walkins.length > 0) {
+                        showAlert(`There are ${response.walkins.length} walk-in patients in today's queue.`, 'info', false);
+                    }
+                } else {
+                    console.error('Failed to get queue status:', response.message);
+                    $('#queue-status-alert').removeClass('d-none');
+                    $('#queue-status-info').html(`
+                        <div class="alert alert-warning">
+                            <i class="mdi mdi-alert-circle me-2"></i>
+                            Failed to get queue status: ${response.message || 'Unknown error'}
+                            <button class="btn btn-sm btn-outline-primary float-end" onclick="refreshQueueStatus()">
+                                Retry
+                            </button>
+                        </div>
+                    `);
+                }
+            },
+            error: function(xhr, status, error) {
+                console.error('Error checking queue status:', error);
+                $('#queue-status-alert').removeClass('d-none');
+                
+                // Try to parse response for more useful information
+                let errorMessage = error || 'Unknown error';
+                try {
+                    if (xhr.responseText) {
+                        const errorData = JSON.parse(xhr.responseText);
+                        if (errorData && errorData.message) {
+                            errorMessage = errorData.message;
+                        }
+                    }
+                } catch (e) {
+                    console.warn('Could not parse error response:', e);
+                }
+                
+                // Check if this is a session/authentication error
+                const isAuthError = (errorMessage.toLowerCase().includes('unauthorized') || 
+                                   errorMessage.toLowerCase().includes('not logged in') ||
+                                   xhr.status === 401);
+                
+                if (isAuthError) {
+                    // Session has likely expired, provide a refresh option
+                    $('#queue-status-info').html(`
+                        <div class="alert alert-warning">
+                            <i class="mdi mdi-account-alert me-2"></i>
+                            <strong>Session expired:</strong> Your login session has expired. 
+                            <button class="btn btn-sm btn-primary mt-2" onclick="window.location.reload()">
+                                Refresh Page to Reconnect
+                            </button>
+                        </div>
+                    `);
+                } else {
+                    // General error
+                    $('#queue-status-info').html(`
+                        <div class="alert alert-danger">
+                            <i class="mdi mdi-alert-circle me-2"></i>
+                            Error checking queue status: ${errorMessage}
+                            <button class="btn btn-sm btn-outline-primary float-end" onclick="refreshQueueStatus()">
+                                Retry
+                            </button>
+                        </div>
+                    `);
+                }
+            }
+        });
+    }
+    
+    // Refresh the queue status
+    function refreshQueueStatus() {
+        const nextAppointment = getNextScheduledAppointment();
+        if (nextAppointment) {
+            const today = new Date().toISOString().split('T')[0];
+            if (nextAppointment.appointment_date === today) {
+                checkQueueStatus(nextAppointment.doctor_id, nextAppointment.appointment_date, nextAppointment.id);
+            }
+        }
+    }
+    
+    // Update queue status UI
+    function updateQueueStatusUI(queueData, yourAppointmentId) {
+        console.log('Updating queue status UI with data:', queueData);
+        
+        // Validate queue data structure
+        if (!queueData || typeof queueData !== 'object') {
+            console.error('Invalid queue data received');
+            $('#queue-status-alert').removeClass('d-none');
+            $('#queue-status-info').html(`
+                <div class="alert alert-danger">
+                    <i class="mdi mdi-alert-circle me-2"></i>
+                    Invalid queue data format received. Please try refreshing.
+                    <button class="btn btn-sm btn-outline-primary float-end" onclick="refreshQueueStatus()">
+                        Refresh
+                    </button>
+                </div>
+            `);
+            return;
+        }
+        
+        // Make sure we have appointments array
+        if (!queueData.appointments || !Array.isArray(queueData.appointments)) {
+            console.error('No appointments array in queue data');
+            queueData.appointments = [];
+        }
+        
+        // Get queue capacity information
+        const maxPatients = queueData.max_patients || 50;
+        const remainingSlots = queueData.remaining_slots !== undefined ? queueData.remaining_slots : maxPatients;
+        const usedSlots = maxPatients - remainingSlots;
+        const capacityPercentage = Math.min(100, Math.floor((usedSlots / maxPatients) * 100));
+        
+        // Find your appointment in the queue
+        const yourAppointment = queueData.appointments.find(a => a && a.id == yourAppointmentId);
+        
+        // Debug logging to diagnose why appointment might not be found
+        console.log('Looking for appointment ID:', yourAppointmentId);
+        console.log('Available appointment IDs:', queueData.appointments.map(a => a.id));
+        
+        // FIX: Force display even if appointment not found
+        if (!yourAppointment && queueData.appointments.length > 0) {
+            console.log('Your appointment not found in queue data, but displaying queue info anyway');
+            console.log('Queue data contains appointments:', queueData.appointments.length);
+            console.log('First appointment in queue:', queueData.appointments[0]);
+            
+            // If we can't find the exact appointment, just use the first one
+            // This ensures we at least show queue data
+            const firstAppointment = queueData.appointments[0];
+            const dummyAppointment = {
+                id: yourAppointmentId,
+                queue_number: "?",
+                status: "scheduled", // Change to scheduled to ensure waiting timer works
+                patient_name: "You",
+                appointment_time: "",
+                purpose: "",
+                doctor_id: firstAppointment.doctor_id
+            };
+            
+            // Add to appointments array
+            queueData.appointments.push(dummyAppointment);
+            
+            // Also update waiting array to include this appointment
+            queueData.waiting.push(dummyAppointment);
+            
+            // Use this appointment for display
+            const yourApp = dummyAppointment;
+            
+            // Show alert about the queue status issue
+            showAlert('Your appointment was not found in the queue data, but queue information is still being displayed.', 'info');
+        } else if (!yourAppointment) {
+            // Your appointment might not be in today's queue
+            console.log('Your appointment not found in queue data');
+            $('#queue-status-alert').addClass('d-none');
+            showAlert('Your appointment was not found in today\'s queue. If you have an appointment today, please contact the clinic.', 'warning');
+            return;
+        }
+        
+        // Show the queue status alert
+        $('#queue-status-alert').removeClass('d-none');
+        
+        // Reset the content to show the queue cards
+        $('#queue-status-info').html(`
+            <div class="row">
+                <div class="col-md-4">
+                    <div class="card bg-light mb-2">
+                        <div class="card-body p-2 text-center">
+                            <h6 class="mb-1">Your Queue Number</h6>
+                            <span id="your-queue-number" class="display-4">-</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="card bg-light mb-2">
+                        <div class="card-body p-2 text-center">
+                            <h6 class="mb-1">Current Patient</h6>
+                            <span id="current-queue-number" class="display-4">-</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="card bg-light mb-2">
+                        <div class="card-body p-2 text-center">
+                            <h6 class="mb-1">Estimated Wait</h6>
+                            <span id="estimated-wait-time" class="display-4">-</span>
+                            <small class="d-block text-muted">minutes</small>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Current session progress -->
+            <div id="current-session-section" class="mt-2 d-none">
+                <p class="mb-1">Current session in progress:</p>
+                <div class="progress mb-2" style="height: 15px;">
+                    <div id="session-progress" class="progress-bar progress-bar-striped progress-bar-animated bg-success" role="progressbar" style="width: 0%"></div>
+                </div>
+                <div class="d-flex justify-content-between">
+                    <small>0 min</small>
+                    <small>Time elapsed: <span id="session-time-elapsed">0</span> min</small>
+                    <small>30 min</small>
+                </div>
+            </div>
+            
+            <!-- Daily Queue Limit Information -->
+            <div class="card bg-light mt-3">
+                <div class="card-body p-2">
+                    <h6 class="mb-1 text-center">Daily Queue Status</h6>
+                    <div class="d-flex justify-content-between align-items-center">
+                        <span>Available slots:</span>
+                        <span id="remaining-slots" class="badge bg-primary">${remainingSlots} of ${maxPatients}</span>
+                    </div>
+                    <div class="progress mt-2" style="height: 10px;">
+                        <div id="queue-capacity-progress" class="progress-bar ${capacityPercentage > 80 ? 'bg-danger' : capacityPercentage > 60 ? 'bg-warning' : 'bg-success'}" 
+                             role="progressbar" style="width: ${capacityPercentage}%"></div>
+                    </div>
+                    <small class="d-block text-muted text-center mt-1">Each doctor can see a maximum of 50 patients per day</small>
+                </div>
+            </div>
+            
+            <!-- Your waiting timer section -->
+            <div id="your-waiting-section" class="mt-3 d-none">
+                <div class="card border-primary">
+                    <div class="card-body">
+                        <h6 class="card-title text-center">Your Waiting Time</h6>
+                        <div class="text-center">
+                            <span id="waiting-time-display" class="display-6">00:00:00</span>
+                        </div>
+                        <div class="progress mt-2" style="height: 10px;">
+                            <div id="waiting-progress" class="progress-bar bg-info progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `);
+        
+        try {
+            // Debug what we're working with
+            console.log('Your appointment data:', yourAppointment);
+            console.log('Queue data current:', queueData.current);
+            
+            // DIRECT FIX: Ensure all values display correctly
+            
+            // 1. Your Queue Number
+            let queueNumber = yourAppointment && yourAppointment.queue_number ? yourAppointment.queue_number : '-';
+            $('#your-queue-number').text(queueNumber);
+            console.log('Setting your queue number to:', queueNumber);
+            
+            // If not dash or number, convert to string
+            if (queueNumber !== '-' && isNaN(queueNumber)) {
+                $('#your-queue-number').text(String(queueNumber));
+            }
+            
+            // If appointment queue number is missing, show a special indicator
+            if (yourAppointment && (!yourAppointment.queue_number || yourAppointment.queue_number === null)) {
+                // Try to manually assign it from the appointment ID as a fallback
+                const fallbackQueueNumber = yourAppointment.id;
+                $('#your-queue-number').text(fallbackQueueNumber);
+                console.log('Using appointment ID as fallback queue number:', fallbackQueueNumber);
+            }
+            
+            // If appointment is in progress, show a special indicator
+            if (yourAppointment && yourAppointment.status === 'in-progress') {
+                $('#your-queue-number').html('<span class="badge bg-success">In Progress</span>');
+            }
+            
+            // 2. Current Patient Number - EXTRA FALLBACKS
+            if (queueData.current && queueData.current.queue_number) {
+                console.log('Current patient queue number:', queueData.current.queue_number);
+                $('#current-queue-number').text(queueData.current.queue_number);
+            } else if (queueData.current && queueData.current.id) {
+                // Fallback: if current exists but no queue number, use id
+                console.log('Current patient has no queue number, using ID:', queueData.current.id);
+                $('#current-queue-number').text(queueData.current.id);
+            } else if (queueData.appointments && queueData.appointments.length > 0) {
+                // Last resort: find any in-progress appointment
+                const inProgressAppt = queueData.appointments.find(a => a && a.status === 'in-progress');
+                if (inProgressAppt && inProgressAppt.queue_number) {
+                    console.log('Using in-progress appointment from array:', inProgressAppt.queue_number);
+                    $('#current-queue-number').text(inProgressAppt.queue_number);
+                } else {
+                    console.log('No current patient found - using default');
+                    $('#current-queue-number').text('-');
+                }
+            } else {
+                console.log('No current patient found - using default');
+                $('#current-queue-number').text('-');
+            }
+            
+            // 3. Calculate estimated wait time - MORE ROBUST
+            console.log('Calculating wait time...');
+            
+            // Flag to track if we've set the wait time
+            let waitTimeSet = false;
+            
+            // If you're the current patient
+            if (yourAppointment && queueData.current && yourAppointment.id === queueData.current.id) {
+                console.log('You are the current patient');
+                $('#estimated-wait-time').html('<span class="badge bg-success">Now</span>');
+                waitTimeSet = true;
+            }
+            // If you're next in line
+            else if (yourAppointment && queueData.next && yourAppointment.id === queueData.next.id) {
+                console.log('You are the next patient');
+                $('#estimated-wait-time').html('<span class="badge bg-warning">Next</span>');
+                waitTimeSet = true;
+            } 
+            // Otherwise calculate based on queue numbers if available
+            else if (yourAppointment && 
+                     yourAppointment.queue_number && 
+                     queueData.current && 
+                     queueData.current.queue_number) {
+                
+                try {
+                    console.log('Calculating based on queue numbers');
+                    const yourQueueNum = parseInt(yourAppointment.queue_number);
+                    const currentQueueNum = parseInt(queueData.current.queue_number);
+                    
+                    console.log(`Your queue: ${yourQueueNum}, Current queue: ${currentQueueNum}`);
+                    
+                    if (!isNaN(yourQueueNum) && !isNaN(currentQueueNum)) {
+                        if (yourQueueNum > currentQueueNum) {
+                            const positionDiff = yourQueueNum - currentQueueNum;
+                            const estimatedWait = Math.max(0, (positionDiff - 1) * 30);
+                            console.log(`Position diff: ${positionDiff}, Estimated wait: ${estimatedWait} minutes`);
+                            
+                            $('#estimated-wait-time').text(estimatedWait);
+                            
+                            // If wait time is long, show in a different color
+                            if (estimatedWait > 60) {
+                                $('#estimated-wait-time').addClass('text-danger');
+                            } else {
+                                $('#estimated-wait-time').removeClass('text-danger');
+                            }
+                            
+                            waitTimeSet = true;
+                        } else if (yourQueueNum < currentQueueNum) {
+                            // Your appointment has a lower queue number than current - likely missed
+                            console.log('Your queue number is lower than current - likely missed');
+                            $('#estimated-wait-time').html('<span class="badge bg-danger">Missed?</span>');
+                            waitTimeSet = true;
+                        }
+                    }
+                } catch (e) {
+                    console.error('Error calculating wait time:', e);
+                }
+            }
+            
+            // If we couldn't set wait time by any of the above methods
+            if (!waitTimeSet) {
+                console.log('Could not calculate wait time - using default');
+                
+                // Try to estimate based on your appointment time
+                if (yourAppointment && yourAppointment.appointment_time) {
+                    const now = new Date();
+                    const appTime = new Date(now.toDateString() + ' ' + yourAppointment.appointment_time);
+                    
+                    // If appointment is in the future today
+                    if (appTime > now) {
+                        const diffMs = appTime - now;
+                        const diffMins = Math.round(diffMs / 60000);
+                        console.log(`Appointment time is in the future: ${diffMins} minutes from now`);
+                        
+                        if (diffMins > 0) {
+                            $('#estimated-wait-time').text(diffMins);
+                            
+                            // If wait time is long, show in a different color
+                            if (diffMins > 60) {
+                                $('#estimated-wait-time').addClass('text-danger');
+                            } else {
+                                $('#estimated-wait-time').removeClass('text-danger');
+                            }
+                            
+                            waitTimeSet = true;
+                        }
+                    }
+                }
+                
+                // Default if all else fails
+                if (!waitTimeSet) {
+                    $('#estimated-wait-time').text('-');
+                }
+            }
+        } catch (e) {
+            console.error('Error updating queue numbers:', e);
+            // Fallback to simple display on error
+            $('#your-queue-number').text('-');
+            $('#current-queue-number').text('-');
+            $('#estimated-wait-time').text('-');
+        }
+        
+        // Update current session progress if there is one
+        if (queueData.current && queueData.current.elapsed_minutes !== null) {
+            $('#current-session-section').removeClass('d-none');
+            
+            // Calculate progress percentage (out of 30 minutes)
+            const elapsedMinutes = queueData.current.elapsed_minutes;
+            const progressPercent = Math.min(100, (elapsedMinutes / 30) * 100);
+            
+            // Update the progress bar
+            $('#session-progress').css('width', `${progressPercent}%`);
+            $('#session-time-elapsed').text(elapsedMinutes);
+            
+            // Change color based on time
+            if (elapsedMinutes >= 25) { // Near 30 minutes
+                $('#session-progress').removeClass('bg-success bg-warning').addClass('bg-danger');
+            } else if (elapsedMinutes >= 15) { // Half way
+                $('#session-progress').removeClass('bg-success bg-danger').addClass('bg-warning');
+            } else {
+                $('#session-progress').removeClass('bg-warning bg-danger').addClass('bg-success');
+            }
+        } else {
+            $('#current-session-section').addClass('d-none');
+        }
+        
+        // Setup waiting timer if you're in the queue and not currently being served
+        if (yourAppointment.status === 'scheduled' && yourAppointment.queue_number) {
+            $('#your-waiting-section').removeClass('d-none');
+            
+            // If this is the first time, initialize the waiting timer
+            if (!window.waitingTimerStarted) {
+                window.waitingTimerStarted = true;
+                window.waitingStartTime = new Date();
+                
+                // Start the timer
+                if (window.waitingTimerInterval) {
+                    clearInterval(window.waitingTimerInterval);
+                }
+                
+                window.waitingTimerInterval = setInterval(updateWaitingTimer, 1000);
+                updateWaitingTimer(); // Update immediately
+            }
+        } else {
+            $('#your-waiting-section').addClass('d-none');
+            
+            // Clear the timer if not waiting
+            if (window.waitingTimerInterval) {
+                clearInterval(window.waitingTimerInterval);
+                window.waitingTimerInterval = null;
+            }
+        }
+    }
+    
+    // Update the waiting timer display
+    function updateWaitingTimer() {
+        if (!window.waitingStartTime) {
+            window.waitingStartTime = new Date();
+        }
+        
+        const now = new Date();
+        const elapsed = now - window.waitingStartTime;
+        
+        // Convert to hours, minutes, seconds
+        const hours = Math.floor(elapsed / 3600000);
+        const minutes = Math.floor((elapsed % 3600000) / 60000);
+        const seconds = Math.floor((elapsed % 60000) / 1000);
+        
+        // Format as HH:MM:SS
+        const timeString = 
+            hours.toString().padStart(2, '0') + ':' +
+            minutes.toString().padStart(2, '0') + ':' +
+            seconds.toString().padStart(2, '0');
+        
+        // Update display
+        $('#waiting-time-display').text(timeString);
+        
+        // Update progress bar (based on 2 hours max wait)
+        const maxWaitMs = 2 * 60 * 60 * 1000; // 2 hours in milliseconds
+        const progressPercent = Math.min(100, (elapsed / maxWaitMs) * 100);
+        $('#waiting-progress').css('width', `${progressPercent}%`);
+        
+        // Change color based on waiting time
+        if (elapsed > 60 * 60 * 1000) { // Over 1 hour
+            $('#waiting-progress').removeClass('bg-info bg-warning').addClass('bg-danger');
+        } else if (elapsed > 30 * 60 * 1000) { // Over 30 minutes
+            $('#waiting-progress').removeClass('bg-info bg-danger').addClass('bg-warning');
+        } else {
+            $('#waiting-progress').removeClass('bg-warning bg-danger').addClass('bg-info');
+        }
+    }
+    
+    // Setup queue polling
+    function setupQueuePolling() {
+        console.log('Setting up queue polling');
+        
+        // Clear existing interval if any
+        if (queuePollingInterval) {
+            clearInterval(queuePollingInterval);
+            queuePollingInterval = null;
+        }
+        
+        // Find next scheduled appointment
+        const nextAppointment = getNextScheduledAppointment();
+        
+        // Reset waiting timer variables if we're setting up polling again
+        window.waitingTimerStarted = false;
+        window.waitingStartTime = null;
+        
+        if (nextAppointment && 
+            nextAppointment.doctor_id && 
+            nextAppointment.appointment_date && 
+            nextAppointment.id) {
+            
+            // If appointment is today, start polling for queue updates
+            const today = new Date().toISOString().split('T')[0];
+            
+            if (nextAppointment.appointment_date === today) {
+                console.log(`Setting up queue polling for appointment ID ${nextAppointment.id} with doctor ${nextAppointment.doctor_id}`);
+                
+                // Show queue status alert immediately even before data loads
+                $('#queue-status-alert').removeClass('d-none');
+                $('#queue-status-info').html(`
+                    <div class="text-center my-3">
+                        <div class="spinner-border text-primary" role="status">
+                            <span class="visually-hidden">Loading...</span>
+                        </div>
+                        <p class="mt-2">Initializing queue status...</p>
+                    </div>
+                `);
+                
+                try {
+                    // Initial check with error handling
+                    checkQueueStatus(nextAppointment.doctor_id, nextAppointment.appointment_date, nextAppointment.id);
+                    
+                    // Start polling every 30 seconds
+                    queuePollingInterval = setInterval(() => {
+                        try {
+                            checkQueueStatus(nextAppointment.doctor_id, nextAppointment.appointment_date, nextAppointment.id);
+                        } catch (e) {
+                            console.error('Error in queue polling interval:', e);
+                        }
+                    }, 30000); // 30 seconds
+                    
+                    console.log('Queue polling started successfully');
+                } catch (e) {
+                    console.error('Error setting up queue polling:', e);
+                    $('#queue-status-info').html(`
+                        <div class="alert alert-danger">
+                            <i class="mdi mdi-alert-circle me-2"></i>
+                            Error setting up queue status: ${e.message}
+                            <button class="btn btn-sm btn-outline-primary float-end" onclick="setupQueuePolling()">
+                                Retry
+                            </button>
+                        </div>
+                    `);
+                }
+                
+                // Also update the dashboard summary to show appointment is today
+                $('#next-appointment-alert .alert').addClass('border-primary border-3');
+                $('#next-appointment-alert').prepend(`
+                    <div class="alert alert-success mb-2">
+                        <i class="mdi mdi-calendar-today me-2"></i>
+                        <strong>Your appointment is TODAY!</strong> Your queue status is being monitored in real-time.
+                    </div>
+                `);
+            } else {
+                // Hide queue status for future appointments
+                $('#queue-status-alert').addClass('d-none');
+            }
+        } else {
+            // No upcoming appointments, hide queue status
+            $('#queue-status-alert').addClass('d-none');
+        }
+    }
+    
+    // Register as walk-in patient
+    function registerWalkIn() {
+        const doctorId = $('#walkin-doctor-select').val();
+        const purpose = $('#walkin-purpose').val();
+        
+        // Validate required fields
+        if (!doctorId || !purpose) {
+            showAlert('Please fill in all required fields for walk-in registration', 'danger');
+            return;
+        }
+        
+        // Get patient ID from hidden field or global variable
+        const patientId = window.patientId || $('#patient-id-hidden').val();
+        
+        if (!patientId) {
+            showAlert('Patient ID not found. Please refresh the page and try again.', 'danger');
+            return;
+        }
+        
+        // Show loading
+        $('#walkin-register-btn').prop('disabled', true).html('<i class="spinner-border spinner-border-sm"></i> Registering...');
+        
+        // Call the add_walkin API
+        $.ajax({
+            url: `../api/appointment.php?action=add_walkin&doctor_id=${encodeURIComponent(doctorId)}&patient_id=${encodeURIComponent(patientId)}&purpose=${encodeURIComponent(purpose)}`,
+            type: 'GET',
+            dataType: 'json',
+            headers: {
+                'Cache-Control': 'no-cache',
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            success: function(response) {
+                console.log('Walk-in registration response:', response);
+                
+                // Reset button
+                $('#walkin-register-btn').prop('disabled', false).html('<i class="mdi mdi-account-plus"></i> Register as Walk-in');
+                
+                // Check if response indicates error
+                if (response.status === 'error') {
+                    showAlert('Error: ' + response.message, 'danger');
+                    return;
+                }
+                
+                // Success alert
+                showAlert('Walk-in registration successful! You have been added to today\'s queue.', 'success');
+                
+                // Reset form
+                $('#walkin-form')[0].reset();
+                
+                // Refresh appointments
+                fetchAppointments().then(() => {
+                    // Check queue status
+                    if (response.appointment_id) {
+                        setTimeout(() => {
+                            const today = new Date().toISOString().split('T')[0];
+                            checkQueueStatus(doctorId, today, response.appointment_id);
+                        }, 500);
+                    }
+                });
+                
+                // Show confirmation with queue details
+                Swal.fire({
+                    title: 'Walk-in Registration Successful!',
+                    html: `
+                        <p>You have been added to today's queue.</p>
+                        <p><strong>Queue Number:</strong> ${response.queue_number}</p>
+                        <p><strong>Remaining Slots:</strong> ${response.remaining_slots} of 50</p>
+                    `,
+                    icon: 'success',
+                    showCancelButton: true,
+                    confirmButtonText: 'View Queue Status',
+                    cancelButtonText: 'OK',
+                }).then((result) => {
+                    if (result.isConfirmed) {
+                        // Navigate to dashboard and show queue status
+                        $('#dashboard-nav').click();
+                        if (response.appointment_id) {
+                            setTimeout(() => checkQueueStatus(doctorId, new Date().toISOString().split('T')[0], response.appointment_id), 500);
+                        }
+                    }
+                });
+            },
+            error: function(xhr, status, error) {
+                console.error('Error registering as walk-in:', error);
+                
+                // Reset button
+                $('#walkin-register-btn').prop('disabled', false).html('<i class="mdi mdi-account-plus"></i> Register as Walk-in');
+                
+                // Try to parse response JSON if available
+                let errorMsg = error;
+                try {
+                    if (xhr.responseText) {
+                        const errorData = JSON.parse(xhr.responseText);
+                        if (errorData && errorData.message) {
+                            errorMsg = errorData.message;
+                        }
+                    }
+                } catch (e) {
+                    console.warn('Could not parse error response JSON:', e);
+                }
+                
+                // Show error
+                showAlert('Failed to register as walk-in: ' + errorMsg, 'danger');
+            }
+        });
+    }
+    </script>
+</body>
+</html> 
